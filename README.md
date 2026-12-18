@@ -92,6 +92,26 @@ Cette page réécrit entièrement `config.yaml` et la ligne de cadence du
 workflow à chaque sauvegarde — évite de les éditer à la main en dehors de
 la page si tu veux garder tes changements.
 
+### Ma semaine et Shabbat automatique
+
+En haut de la page, carte « Ma semaine » :
+
+- **Tout le temps, par défaut** : le mode appliqué à toute heure sans créneau
+  daté (`weekly_mode` dans `config.yaml`). Avec « Dispo maintenant », plus
+  besoin de remplir chaque jour ; le calendrier ne sert qu'aux exceptions.
+- **🕯️ Shabbat automatique** (`shabbat:`) : « pas dispo » de *J'arrête avant
+  l'entrée* (2h30 par défaut) avant l'allumage des bougies jusqu'à *Je reprends
+  après la sortie* (2h par défaut) après la havdala, avec les fêtes si coché.
+  Horaires officiels de la ville choisie (Netanya par défaut) via l'API
+  publique Hebcal, recalculés chaque semaine (été/hiver automatique). Si Hebcal
+  ne répond pas, `midrag_bot/shabbat.py` calcule Shabbat localement (bibliothèque
+  `astral`, même convention : 1 min d'écart).
+
+Priorité dans le bot : Shabbat/fêtes (toujours « pas dispo ») > créneau daté >
+semaine type. La carte montre le prochain arrêt et la reprise, et chaque jour
+concerné est marqué 🕯️ dans le calendrier. Tests :
+`python -m unittest midrag_bot/test_shabbat.py`.
+
 ### 4. C'est tout
 
 Le workflow tourne ensuite tout seul toutes les 15 minutes. Onglet

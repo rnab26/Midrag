@@ -217,6 +217,14 @@
     margin-bottom: 12px;
   }
   .banner a { color: inherit; }
+  /* Ma semaine + Shabbat automatique */
+  .row2 { display: flex; gap: 10px; }
+  .row2 > div { flex: 1; min-width: 0; }
+  .switch { display: flex; align-items: center; gap: 10px; font-size: 0.95rem; color: var(--text, #1d1d1f); font-weight: 600; margin: 4px 0 10px; }
+  .switch input { width: 22px; height: 22px; margin: 0; }
+  .shabbat-preview { background: #f3f0ff; border-radius: 10px; padding: 10px 12px; font-size: 0.85rem; line-height: 1.5; margin: 6px 0 4px; }
+  .shabbat-tag { display: block; font-size: 0.75rem; font-weight: 600; color: #5b3fc4; margin-top: 2px; }
+  #shabbat-fields[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -238,9 +246,30 @@
   <button type="button" class="drawer-item" id="install-btn" style="display:none;">📲 Installer l'application</button>
 </nav>
 
+<div class="card" id="week-card" style="display:none;">
+  <h2>Ma semaine</h2>
+  <label for="weekly-mode">Tout le temps, par défaut</label>
+  <select id="weekly-mode"></select>
+  <div class="hint" style="margin-top:0;">S'applique à toute heure sans créneau daté dans le calendrier plus bas.</div>
+
+  <label class="switch"><input type="checkbox" id="shabbat-enabled"> 🕯️ Shabbat automatique</label>
+  <div id="shabbat-fields">
+    <div class="row2">
+      <div><label for="shabbat-before">J'arrête avant l'entrée</label><select id="shabbat-before"></select></div>
+      <div><label for="shabbat-after">Je reprends après la sortie</label><select id="shabbat-after"></select></div>
+    </div>
+    <div class="row2">
+      <div><label for="shabbat-city">Horaires de</label><select id="shabbat-city"></select></div>
+      <div><label class="switch" style="margin-top:22px;font-size:0.85rem;"><input type="checkbox" id="shabbat-holidays"> Fêtes aussi</label></div>
+    </div>
+    <div class="shabbat-preview" id="shabbat-preview">Calcul des horaires…</div>
+    <div class="hint" style="margin-top:4px;">Horaires officiels (Hebcal), recalculés chaque semaine : en été tout se décale tout seul. Pendant cette période, le bot met « Pas dispo » quoi que dise le calendrier.</div>
+  </div>
+</div>
+
 <div class="card" id="schedule-card" style="display:none;">
   <h2>Calendrier de disponibilité</h2>
-  <div class="hint" style="margin-top:0;">Tu peux ajouter plusieurs créneaux sur une même journée (ex: 10h-14h puis 18h-21h) avec "+ Ajouter un créneau". En dehors des créneaux configurés, le bot ne touche à rien — Midrag applique alors sa propre expiration automatique (voir l'explication dans le chat).</div>
+  <div class="hint" style="margin-top:0;">Seulement pour les exceptions : un jour ou une plage précise (ex: 10h-14h « Dispo aujourd'hui »). Tout le reste suit « Ma semaine » ci-dessus.</div>
   <div id="dates-list"></div>
   <button class="btn-secondary" id="more-btn" style="margin-top:4px;">+ Voir 7 jours de plus</button>
 </div>
@@ -431,6 +460,10 @@ const MODES = [
   { value: "unavailable", label: "Pas dispo" },
 ];
 const CONFIG_PATH = "midrag_bot/config.yaml";
+// Villes : identifiants GeoNames vérifiés sur Hebcal (mêmes que midrag_bot/shabbat.py).
+const SHABBAT_CITIES = [[294071, "Netanya"], [294946, "Hadera"], [293397, "Tel Aviv"], [281184, "Jérusalem"], [294801, "Haïfa"]];
+const SHABBAT_DEFAULTS = { enabled: false, before: 150, after: 120, holidays: true, city: 294071 };
+let shabbatPeriods = [];
 const DEFAULT_ALERT_DAYS = "3";
 const DEFAULT_PLANNING_ALERT_DAYS = "2";
 const DEFAULT_NOTIFY_HOUR = "9";
@@ -617,7 +650,81 @@ function ensureDateVisible(dateStr) {
   }
 }
 
+function hm(min) { const h = Math.floor(min / 60), m = min % 60; return h ? `${h}h${m ? String(m).padStart(2, "0") : ""}` : `${m} min`; }
+function fillMinutes(sel, from, to) {
+  sel.innerHTML = "";
+  for (let v = from; v <= to; v += 15) sel.insertAdjacentHTML("beforeend", `<option value="${v}">${v ? hm(v) : "Tout de suite"}</option>`);
+}
+function initWeekCard() {
+  $("weekly-mode").innerHTML = MODES.map(m => `<option value="${m.value}">${m.value ? m.label : "Ne rien faire (calendrier seulement)"}</option>`).join("");
+  fillMinutes($("shabbat-before"), 0, 360);
+  fillMinutes($("shabbat-after"), 0, 300);
+  $("shabbat-city").innerHTML = SHABBAT_CITIES.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
+  ["shabbat-enabled", "shabbat-before", "shabbat-after", "shabbat-city", "shabbat-holidays"].forEach(id =>
+    $(id).addEventListener("change", () => { $("shabbat-fields").hidden = !$("shabbat-enabled").checked; refreshShabbat(); }));
+}
+const pad2 = (n) => String(n).padStart(2, "0");
+// Heure de Jérusalem d'un instant, pour l'affichage (« ven. 18/12 13:48 »).
+function jlm(d, withDay = true) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("fr-FR", { timeZone: "Asia/Jerusalem", weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })
+    .formatToParts(d).map(x => [x.type, x.value]));
+  return (withDay ? `${p.weekday} ${p.day}/${p.month} ` : "") + `${p.hour}:${p.minute}`;
+}
+function jlmDate(d) { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(d); }
+async function refreshShabbat() {
+  const box = $("shabbat-preview");
+  document.querySelectorAll(".shabbat-tag").forEach(e => e.remove());
+  if (!$("shabbat-enabled").checked) return;
+  const before = +$("shabbat-before").value, after = +$("shabbat-after").value, holidays = $("shabbat-holidays").checked;
+  const start = addDaysStr(todayJerusalem(), -2), end = visibleDates.length ? visibleDates[visibleDates.length - 1] : addDaysStr(start, 16);
+  box.textContent = "Calcul des horaires…";
+  try {
+    const url = `https://www.hebcal.com/hebcal?v=1&cfg=json&c=on&M=on&maj=${holidays ? "on" : "off"}&geonameid=${$("shabbat-city").value}&start=${start}&end=${end}`;
+    const items = (await (await fetch(url)).json()).items || [];
+    const ev = items.filter(i => (i.category === "candles" || i.category === "havdalah") && i.date.includes("T"))
+      .map(i => [i.category, new Date(i.date)]).sort((a, b) => a[1] - b[1]);
+    shabbatPeriods = [];
+    let st = null;
+    for (const [k, d] of ev) {
+      if (k === "candles" && !st) st = d;
+      else if (k === "havdalah" && st) { shabbatPeriods.push([st, d]); st = null; }
+    }
+    if (!holidays) shabbatPeriods = shabbatPeriods.filter(([c, h]) => { for (let t = new Date(c); t <= h; t = new Date(t.getTime() + 86400000)) if (new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t) === "Sat") return true; return false; });
+    const now = new Date();
+    const next = shabbatPeriods.find(([c, h]) => new Date(h.getTime() + after * 60000) > now);
+    if (!next) { box.textContent = "Pas d'horaires trouvés pour les jours affichés."; return; }
+    const [c, h] = next, off = new Date(c.getTime() - before * 60000), on = new Date(h.getTime() + after * 60000);
+    const nowIn = off <= now && now < on;
+    box.innerHTML = `${nowIn ? "<b>En ce moment : pas dispo.</b><br>" : ""}🕯️ Bougies <b>${jlm(c)}</b> → <b>pas dispo dès ${jlm(off, false)}</b><br>✨ Sortie <b>${jlm(h)}</b> → <b>dispo à ${jlm(on, false)}</b>`;
+    // Repère dans le calendrier : chaque jour touché par une période.
+    for (const [cc, hh] of shabbatPeriods) {
+      const o = new Date(cc.getTime() - before * 60000), n = new Date(hh.getTime() + after * 60000);
+      const first = jlmDate(o), last = jlmDate(n);
+      document.querySelectorAll(".date-block").forEach(b => {
+        const d = b.dataset.date;
+        if (d < first || d > last) return;
+        const txt = d === first && d === last ? `🕯️ Pas dispo ${jlm(o, false)} → ${jlm(n, false)}` : d === first ? `🕯️ Pas dispo dès ${jlm(o, false)}` : d === last ? `🕯️ Pas dispo jusqu'à ${jlm(n, false)}` : "🕯️ Pas dispo toute la journée";
+        b.querySelector(".date-label").insertAdjacentHTML("beforeend", `<span class="shabbat-tag">${txt}</span>`);
+      });
+    }
+  } catch (e) {
+    box.textContent = "Horaires injoignables pour l'aperçu (le bot a un calcul de secours).";
+  }
+}
+
 function parseConfig(yamlText) {
+  const wm = yamlText.match(/^weekly_mode:\s*"([^"]*)"/m);
+  $("weekly-mode").value = wm ? wm[1] : "";
+  const sh = (yamlText.match(/^shabbat:\s*\n((?:[ \t]+.*\n?)*)/m) || [, ""])[1];
+  const g = (k, d) => { const m = sh.match(new RegExp("^\\s+" + k + ":\\s*(\\S+)", "m")); return m ? m[1] : d; };
+  $("shabbat-enabled").checked = g("enabled", String(SHABBAT_DEFAULTS.enabled)) === "true";
+  $("shabbat-before").value = g("stop_before_min", SHABBAT_DEFAULTS.before);
+  $("shabbat-after").value = g("resume_after_min", SHABBAT_DEFAULTS.after);
+  $("shabbat-holidays").checked = g("holidays", String(SHABBAT_DEFAULTS.holidays)) === "true";
+  $("shabbat-city").value = g("geonameid", SHABBAT_DEFAULTS.city);
+  if (!$("shabbat-city").value) $("shabbat-city").value = String(SHABBAT_DEFAULTS.city);
+  $("shabbat-fields").hidden = !$("shabbat-enabled").checked;
+
   const sectorMatch = yamlText.match(/sector_id:\s*(\d+)/);
   if (sectorMatch) $("sector").value = sectorMatch[1];
 
@@ -696,6 +803,19 @@ function buildConfigYaml() {
     "# Combien de jours avant la fin du planning une issue d'avertissement est",
     "# ouverte (réglable depuis la page de configuration).",
     `planning_alert_days: ${$("planning-alert-days").value || DEFAULT_PLANNING_ALERT_DAYS}`,
+    "",
+    '# Semaine type : mode appliqué à tout moment sans créneau daté ("" = rien).',
+    `weekly_mode: "${$("weekly-mode").value}"`,
+    "",
+    "# Shabbat et fêtes automatiques (horaires Hebcal de la ville choisie) :",
+    "# « pas dispo » de stop_before_min avant l'allumage des bougies jusqu'à",
+    "# resume_after_min après la havdala. Prioritaire sur tout le reste.",
+    "shabbat:",
+    `  enabled: ${$("shabbat-enabled").checked}`,
+    `  stop_before_min: ${$("shabbat-before").value || SHABBAT_DEFAULTS.before}`,
+    `  resume_after_min: ${$("shabbat-after").value || SHABBAT_DEFAULTS.after}`,
+    `  holidays: ${$("shabbat-holidays").checked}`,
+    `  geonameid: ${$("shabbat-city").value || SHABBAT_DEFAULTS.city}`,
     "",
     "schedule:",
   ];
@@ -809,7 +929,9 @@ async function loadAll() {
     const [cfg, wf] = await Promise.all([ghGet(CONFIG_PATH), ghGet(WORKFLOW_PATH)]);
     parseConfig(cfg.content);
     parseCadence(wf.content);
+    $("week-card").style.display = "block";
     $("schedule-card").style.display = "block";
+    refreshShabbat();
     $("settings-card").style.display = "block";
     document.body.classList.add("connected");
     closePanel();
@@ -1463,6 +1585,7 @@ document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("c
 window.addEventListener("popstate", () => closePanel(true));
 $("install-btn").addEventListener("click", closeDrawer);
 
+initWeekCard();
 appendDates(INITIAL_DAYS);
 
 const savedPat = localStorage.getItem("midrag_pat");
@@ -1481,7 +1604,7 @@ if (!savedPat) openPanel("auth", false);
 $("connect-btn").addEventListener("click", loadAll);
 $("diag-btn").addEventListener("click", diagnosePat);
 document.querySelectorAll(".js-save").forEach((b) => b.addEventListener("click", saveAll));
-$("more-btn").addEventListener("click", () => appendDates(EXTEND_DAYS));
+$("more-btn").addEventListener("click", () => { appendDates(EXTEND_DAYS); refreshShabbat(); });
 $("refresh-state-btn").addEventListener("click", refreshState);
 $("renew-activate-btn").addEventListener("click", renewActivate);
 $("notify-enable-btn").addEventListener("click", notifyEnable);

@@ -17,6 +17,19 @@ notify_hour: 9
 # ouverte (réglable depuis la page de configuration).
 planning_alert_days: 2
 
+# Semaine type : mode appliqué à tout moment sans créneau daté ("" = rien).
+weekly_mode: "now"
+
+# Shabbat et fêtes automatiques (horaires Hebcal de la ville choisie) :
+# « pas dispo » de stop_before_min avant l'allumage des bougies jusqu'à
+# resume_after_min après la havdala. Prioritaire sur tout le reste.
+shabbat:
+  enabled: true
+  stop_before_min: 150
+  resume_after_min: 120
+  holidays: true
+  geonameid: 294071
+
 schedule:
   - date: "2026-12-08"
     start: "00:00"

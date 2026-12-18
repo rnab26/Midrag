@@ -35,6 +35,7 @@ import requests
 import yaml
 
 from push import send_push
+from shabbat import ShabbatConfig, shabbat_status
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
 
@@ -103,6 +104,9 @@ class Config:
     planning_alert_days: int
     notify_hour: int
     windows: list[Window]
+    # Semaine type : mode appliqué à tout moment sans créneau daté ("" = rien).
+    weekly_mode: str
+    shabbat: ShabbatConfig
 
 
 def load_config() -> Config:
@@ -120,6 +124,8 @@ def load_config() -> Config:
             Window(date=w["date"], start=w["start"], end=w["end"], mode=w["mode"])
             for w in raw["schedule"] or []
         ],
+        weekly_mode=str(raw.get("weekly_mode") or ""),
+        shabbat=ShabbatConfig.from_raw(raw.get("shabbat")),
     )
 
 
@@ -484,19 +490,34 @@ def main() -> int:
         else:
             clear_expiry_warning("✅ Token renouvelé, l'échéance est repoussée.")
 
-    check_planning(windows, now, cfg.planning_alert_days, tz)
+    if cfg.weekly_mode:
+        # La semaine type couvre tous les jours : le planning ne « finit » jamais.
+        clear_planning_warning()
+    else:
+        check_planning(windows, now, cfg.planning_alert_days, tz)
 
     # Plusieurs créneaux peuvent se chevaucher pour la même date (ex: toute
     # la journée en "now", avec une sous-plage plus précise en "today") —
     # on privilégie le créneau le plus spécifique (le plus court) plutôt
     # que le premier de la liste.
-    candidates = [w for w in windows if w.is_active(now)]
-    active = min(candidates, key=lambda w: w.duration_minutes()) if candidates else None
-    if active is None:
-        print(f"[{now.isoformat()}] Hors plage horaire configurée, rien à faire.")
-        return 0
+    # Ordre de priorité : Shabbat/fêtes (toujours « pas dispo ») > créneau
+    # daté > semaine type.
+    closed, why = shabbat_status(cfg.shabbat, now)
+    if closed:
+        mode, origin = "unavailable", why
+    else:
+        candidates = [w for w in windows if w.is_active(now)]
+        active = min(candidates, key=lambda w: w.duration_minutes()) if candidates else None
+        if active is not None:
+            mode, origin = active.mode, f"créneau du {active.date} {active.start}-{active.end}"
+        elif cfg.weekly_mode:
+            mode, origin = cfg.weekly_mode, "semaine type"
+        else:
+            print(f"[{now.isoformat()}] Hors plage horaire configurée, rien à faire.")
+            return 0
+    print(f"[{now.isoformat()}] Mode retenu : '{mode}' ({origin}).")
 
-    level = MODE_TO_LEVEL[active.mode]
+    level = MODE_TO_LEVEL[mode]
     try:
         result = set_slider_status_with_retry(token, sector_id, level)
         current_level = result["data"]["currentLevel"]
@@ -523,7 +544,7 @@ def main() -> int:
         return 0
 
     print(
-        f"[{now.isoformat()}] Mode '{active.mode}' (niveau {level}) repointé "
+        f"[{now.isoformat()}] Mode '{mode}' (niveau {level}) repointé "
         f"pour le secteur {sector_id}. Niveau confirmé par Midrag: {current_level}."
     )
     clear_failure()
