@@ -225,6 +225,10 @@
   .shabbat-preview { background: #f3f0ff; border-radius: 10px; padding: 10px 12px; font-size: 0.85rem; line-height: 1.5; margin: 6px 0 4px; }
   .shabbat-tag { display: block; font-size: 0.75rem; font-weight: 600; color: #5b3fc4; margin-top: 2px; }
   #shabbat-fields[hidden] { display: none; }
+  .day-sum { font-size: 0.85rem; color: var(--ok); font-weight: 600; margin-top: 2px; }
+  .day-sum.exc { color: #b05c00; }
+  .day-sum.none { color: var(--muted); font-weight: 500; }
+  .slot-note { font-size: 0.75rem; color: #5b3fc4; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -268,8 +272,8 @@
 </div>
 
 <div class="card" id="schedule-card" style="display:none;">
-  <h2>Calendrier de disponibilité</h2>
-  <div class="hint" style="margin-top:0;">Seulement pour les exceptions : un jour ou une plage précise (ex: 10h-14h « Dispo aujourd'hui »). Tout le reste suit « Ma semaine » ci-dessus.</div>
+  <h2>Exceptions (facultatif)</h2>
+  <div class="hint" style="margin-top:0;">Rien à remplir ici : chaque jour suit « Ma semaine ». Ajoute une exception seulement pour un jour différent (ex : « Pas dispo » le jour d'un mariage). Shabbat reste toujours prioritaire.</div>
   <div id="dates-list"></div>
   <button class="btn-secondary" id="more-btn" style="margin-top:4px;">+ Voir 7 jours de plus</button>
 </div>
@@ -464,6 +468,7 @@ const CONFIG_PATH = "midrag_bot/config.yaml";
 const SHABBAT_CITIES = [[294071, "Netanya"], [294946, "Hadera"], [293397, "Tel Aviv"], [281184, "Jérusalem"], [294801, "Haïfa"]];
 const SHABBAT_DEFAULTS = { enabled: false, before: 150, after: 120, holidays: true, city: 294071 };
 let shabbatPeriods = [];
+let shabbatByDate = {};  // date → texte Shabbat du jour (rempli par refreshShabbat)
 const DEFAULT_ALERT_DAYS = "3";
 const DEFAULT_PLANNING_ALERT_DAYS = "2";
 const DEFAULT_NOTIFY_HOUR = "9";
@@ -552,7 +557,7 @@ async function ghPut(path, content, sha, message) {
 function updateRemoveButtons(dateBlock) {
   const rows = dateBlock.querySelectorAll(".slot-row");
   rows.forEach(r => {
-    r.querySelector(".remove-slot-btn").disabled = rows.length <= 1;
+    r.querySelector(".remove-slot-btn").disabled = false;
   });
 }
 
@@ -599,7 +604,9 @@ function addSlot(dateBlock, data) {
   removeBtn.addEventListener("click", () => {
     slot.remove();
     updateRemoveButtons(dateBlock);
+    renderDaySummaries();
   });
+  select.addEventListener("change", renderDaySummaries);
 
   if (data) {
     select.value = data.mode;
@@ -623,14 +630,13 @@ function addDateBlock(dateStr) {
   const todayBadge = dateStr === todayJerusalem() ? '<span class="badge-today">AUJOURD\'HUI</span>' : "";
   block.innerHTML = `
     <div class="date-head">
-      <div class="date-label">${formatDateLabel(dateStr)}${todayBadge}</div>
-      <button type="button" class="add-slot-btn">+ Créneau</button>
+      <div><div class="date-label">${formatDateLabel(dateStr)}${todayBadge}</div><div class="day-sum"></div></div>
+      <button type="button" class="add-slot-btn">+ Exception</button>
     </div>
     <div class="slots"></div>
   `;
   list.appendChild(block);
-  addSlot(block, null);
-  block.querySelector(".add-slot-btn").addEventListener("click", () => addSlot(block, null));
+  block.querySelector(".add-slot-btn").addEventListener("click", () => { addSlot(block, { mode: "unavailable", start: "00:00", end: "23:59" }); renderDaySummaries(); });
 }
 
 function appendDates(count) {
@@ -656,6 +662,7 @@ function fillMinutes(sel, from, to) {
   for (let v = from; v <= to; v += 15) sel.insertAdjacentHTML("beforeend", `<option value="${v}">${v ? hm(v) : "Tout de suite"}</option>`);
 }
 function initWeekCard() {
+  $("weekly-mode").addEventListener("change", renderDaySummaries);
   $("weekly-mode").innerHTML = MODES.map(m => `<option value="${m.value}">${m.value ? m.label : "Ne rien faire (calendrier seulement)"}</option>`).join("");
   fillMinutes($("shabbat-before"), 0, 360);
   fillMinutes($("shabbat-after"), 0, 300);
@@ -671,9 +678,30 @@ function jlm(d, withDay = true) {
   return (withDay ? `${p.weekday} ${p.day}/${p.month} ` : "") + `${p.hour}:${p.minute}`;
 }
 function jlmDate(d) { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(d); }
+function modeLabel(v) { const m = MODES.find(x => x.value === v); return m ? m.label : v; }
+function renderDaySummaries() {
+  const weekly = $("weekly-mode").value;
+  document.querySelectorAll(".date-block").forEach(b => {
+    const el = b.querySelector(".day-sum");
+    const used = [...b.querySelectorAll(".mode-select")].filter(s => s.value);
+    el.className = "day-sum" + (used.length ? " exc" : weekly ? "" : " none");
+    const sh = $("shabbat-enabled").checked ? shabbatByDate[b.dataset.date] : null;
+    const base = weekly ? modeLabel(weekly) : "rien";
+    let txt;
+    if (used.length) txt = "✏️ Exception" + (sh ? " (Shabbat reste prioritaire)" : "");
+    else if (!sh) txt = weekly ? `✓ ${base}` : "Rien (pas de semaine type)";
+    else if (sh.kind === "first") txt = `✓ ${base} → 🕯️ pas dispo dès ${sh.off}`;
+    else if (sh.kind === "last") txt = `🕯️ Pas dispo → ✓ ${base.toLowerCase()} dès ${sh.on}`;
+    else if (sh.kind === "both") txt = `🕯️ Pas dispo de ${sh.off} à ${sh.on}`;
+    else txt = "🕯️ Pas dispo toute la journée";
+    el.textContent = txt;
+  });
+}
+
 async function refreshShabbat() {
   const box = $("shabbat-preview");
-  document.querySelectorAll(".shabbat-tag").forEach(e => e.remove());
+  shabbatByDate = {};
+  renderDaySummaries();
   if (!$("shabbat-enabled").checked) return;
   const before = +$("shabbat-before").value, after = +$("shabbat-after").value, holidays = $("shabbat-holidays").checked;
   const start = addDaysStr(todayJerusalem(), -2), end = visibleDates.length ? visibleDates[visibleDates.length - 1] : addDaysStr(start, 16);
@@ -700,13 +728,12 @@ async function refreshShabbat() {
     for (const [cc, hh] of shabbatPeriods) {
       const o = new Date(cc.getTime() - before * 60000), n = new Date(hh.getTime() + after * 60000);
       const first = jlmDate(o), last = jlmDate(n);
-      document.querySelectorAll(".date-block").forEach(b => {
-        const d = b.dataset.date;
-        if (d < first || d > last) return;
-        const txt = d === first && d === last ? `🕯️ Pas dispo ${jlm(o, false)} → ${jlm(n, false)}` : d === first ? `🕯️ Pas dispo dès ${jlm(o, false)}` : d === last ? `🕯️ Pas dispo jusqu'à ${jlm(n, false)}` : "🕯️ Pas dispo toute la journée";
-        b.querySelector(".date-label").insertAdjacentHTML("beforeend", `<span class="shabbat-tag">${txt}</span>`);
-      });
+      for (let d = first; d <= last; d = addDaysStr(d, 1)) {
+        shabbatByDate[d] = { kind: d === first && d === last ? "both" : d === first ? "first" : d === last ? "last" : "full",
+                             off: jlm(o, false), on: jlm(n, false) };
+      }
     }
+    renderDaySummaries();
   } catch (e) {
     box.textContent = "Horaires injoignables pour l'aperçu (le bot a un calcul de secours).";
   }
@@ -757,11 +784,7 @@ function parseConfig(yamlText) {
   document.querySelectorAll(".date-block").forEach(block => {
     const entries = byDate[block.dataset.date];
     block.querySelector(".slots").innerHTML = "";
-    if (entries && entries.length) {
-      entries.forEach(e => addSlot(block, e));
-    } else {
-      addSlot(block, null);
-    }
+    if (entries && entries.length) entries.forEach(e => addSlot(block, e));
   });
 }
 
@@ -931,6 +954,7 @@ async function loadAll() {
     parseCadence(wf.content);
     $("week-card").style.display = "block";
     $("schedule-card").style.display = "block";
+    renderDaySummaries();
     refreshShabbat();
     $("settings-card").style.display = "block";
     document.body.classList.add("connected");
@@ -1604,7 +1628,7 @@ if (!savedPat) openPanel("auth", false);
 $("connect-btn").addEventListener("click", loadAll);
 $("diag-btn").addEventListener("click", diagnosePat);
 document.querySelectorAll(".js-save").forEach((b) => b.addEventListener("click", saveAll));
-$("more-btn").addEventListener("click", () => { appendDates(EXTEND_DAYS); refreshShabbat(); });
+$("more-btn").addEventListener("click", () => { appendDates(EXTEND_DAYS); renderDaySummaries(); refreshShabbat(); });
 $("refresh-state-btn").addEventListener("click", refreshState);
 $("renew-activate-btn").addEventListener("click", renewActivate);
 $("notify-enable-btn").addEventListener("click", notifyEnable);
