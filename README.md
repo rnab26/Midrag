@@ -178,6 +178,15 @@ secret `WEBPUSH_SUBSCRIPTION`. Le bot signe et chiffre ses envois
 (`midrag_bot/push.py`, bibliothèque `pywebpush`). Un seul appareil reçoit les
 notifications à la fois : le dernier activé. Pas pris en charge sur iPhone.
 
+### Rappel dans l'agenda Google (depuis le 23 déc. 2026)
+
+Les notifications de la page (raccourci web) n'arrivent pas toujours sur le
+téléphone de Raphaël : le 22 déc. 2026 le token a expiré sans alerte. En
+attendant un canal fiable (WhatsApp ou Telegram, à décider), deux rappels sont
+posés dans son agenda Google (r.nabet26) pour le token actuel, qui expire le
+22/01/2027 à 11:34 : le 19/01 à 9h00 et le 22/01 à 8h00. À reposer à chaque
+renouvellement tant que le canal automatique n'existe pas.
+
 ### Avant que le bot soit bloqué
 
 La date d'expiration du token est connue à l'avance : inutile d'attendre
