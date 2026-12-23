@@ -23,9 +23,16 @@ VAPID_SUBJECT = "https://rnab26.github.io"
 TTL_SECONDS = 12 * 3600
 
 
+# Résultat du dernier envoi, lu par bot.py : "dead" = l'abonnement du téléphone
+# n'existe plus (le service push répond 404/410) — plus aucun rappel n'arrive.
+LAST_STATUS = ""
+
+
 def send_push(title: str, body: str, tag: str, url: str = CONFIG_PAGE) -> bool:
     """Envoie une notification. `tag` identique = la nouvelle remplace
     l'ancienne sur le téléphone (pas d'empilement si un rappel part deux fois)."""
+    global LAST_STATUS
+    LAST_STATUS = ""
     raw_subscription = os.environ.get("WEBPUSH_SUBSCRIPTION")
     private_key = os.environ.get("VAPID_PRIVATE_KEY")
     if not raw_subscription or not private_key:
@@ -47,6 +54,7 @@ def send_push(title: str, body: str, tag: str, url: str = CONFIG_PAGE) -> bool:
         except WebPushException as exc:
             status = exc.response.status_code if exc.response is not None else None
             if status in (404, 410):
+                LAST_STATUS = "dead"
                 print(
                     "[PUSH] Abonnement expiré ou supprimé : réactive les notifications "
                     "depuis la page de configuration.",
@@ -58,5 +66,6 @@ def send_push(title: str, body: str, tag: str, url: str = CONFIG_PAGE) -> bool:
     except Exception as exc:  # noqa: BLE001 - jamais de secret dans les logs
         print(f"[PUSH] Envoi impossible ({type(exc).__name__}).", file=sys.stderr)
         return False
+    LAST_STATUS = "ok"
     print(f"[PUSH] Notification envoyée : {title}")
     return True

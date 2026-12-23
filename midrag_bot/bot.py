@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 import requests
 import yaml
 
+import push
 from push import send_push
 from shabbat import ShabbatConfig, shabbat_status
 
@@ -217,6 +218,12 @@ CONFIG_PAGE = "https://rnab26.github.io/Midrag/"
 # Même tag pour tout ce qui concerne le token : une alerte remplace la précédente.
 PUSH_TAG_TOKEN = "midrag-token"
 
+# 22 déc. 2026 : le token a expiré sans que Raphaël le voie, parce que
+# l'abonnement push de son téléphone était mort (404/410) et que l'échec restait
+# muet. Désormais un abonnement mort ouvre une issue (e-mail GitHub), refermée
+# dès qu'une notification repasse.
+PUSH_ISSUE_TITLE = "🔕 Bot Midrag : les notifications du téléphone sont coupées"
+
 GITHUB_API = "https://api.github.com"
 
 
@@ -326,7 +333,28 @@ def report_failure(reason: str, detail: str = "") -> None:
     if detail:
         body += f"\n<details><summary>Détail technique</summary>\n\n```\n{detail}\n```\n</details>\n"
     if _open_issue_once(ISSUE_TITLE, body, "issue de suivi"):
-        send_push("⚠️ Bot Midrag bloqué", reason[:160], tag=PUSH_TAG_TOKEN)
+        notify("⚠️ Bot Midrag bloqué", reason[:160], tag=PUSH_TAG_TOKEN)
+
+
+def notify(title: str, body: str, tag: str) -> bool:
+    """send_push + suivi de l'état de l'abonnement (issue si le téléphone ne
+    reçoit plus rien)."""
+    ok = send_push(title, body, tag=tag)
+    if push.LAST_STATUS == "dead":
+        _open_issue_once(
+            PUSH_ISSUE_TITLE,
+            "Le téléphone ne reçoit plus les notifications du bot (abonnement expiré ou supprimé) : "
+            "les rappels de renouvellement du token n'arrivent donc plus.\n\n"
+            "**Quoi faire :** ouvrir https://rnab26.github.io/Midrag/ → menu ☰ → Notifications → "
+            "« Activer les notifications », puis « Envoyer une notification test ».\n\n"
+            f"Pour info, la notification qui n'a pas pu partir : « {title} — {body} »\n\n"
+            "Cette issue se fermera toute seule dès qu'une notification repassera.",
+            "issue de notifications",
+        )
+    elif push.LAST_STATUS == "ok":
+        _close_issue(PUSH_ISSUE_TITLE, "✅ Les notifications arrivent de nouveau sur le téléphone.",
+                     "issue de notifications")
+    return ok
 
 
 def clear_failure() -> None:
@@ -381,7 +409,7 @@ def remind_expiry(expiry: datetime, now: datetime, tz: ZoneInfo, notify_hour: in
     if not (now.hour == notify_hour and now.minute < REMINDER_WINDOW_MINUTES):
         return
     title, body = expiry_push_text(expiry, datetime.now(timezone.utc), tz)
-    send_push(title, body, tag=PUSH_TAG_TOKEN)
+    notify(title, body, tag=PUSH_TAG_TOKEN)
 
 
 def clear_expiry_warning(comment: str) -> None:
@@ -452,7 +480,7 @@ def check_planning(windows: list[Window], now: datetime, alert_days: int, tz: Zo
 def main() -> int:
     if os.environ.get("TEST_PUSH") == "true":
         # Lancé depuis le bouton « Envoyer une notification test » de la page.
-        ok = send_push(
+        ok = notify(
             "✅ Notifications Midrag actives",
             "Tu recevras ici les rappels de renouvellement du token.",
             tag="midrag-test",
