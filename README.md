@@ -184,8 +184,12 @@ Les notifications de la page (raccourci web) n'arrivent pas toujours sur le
 téléphone de Raphaël : le 22 déc. 2026 le token a expiré sans alerte. En
 attendant un canal fiable (WhatsApp ou Telegram, à décider), deux rappels sont
 posés dans son agenda Google (r.nabet26) pour le token actuel, qui expire le
-22/01/2027 à 11:34 : le 19/01 à 9h00 et le 22/01 à 8h00. À reposer à chaque
-renouvellement tant que le canal automatique n'existe pas.
+22/01/2027 à 11:34 : le 19/01 à 9h00 et le 22/01 à 8h00. Raphaël a choisi l'agenda
+Google comme canal (23 déc.) : la tâche planifiée Claude « Rappels agenda token
+Midrag » (`trig_01MBegNbGdF4o7DQAZjepseV`, chaque dimanche 11:17, Israël) lit
+`token_status.json` et crée les deux rappels du token en cours s'ils manquent,
+ou une alerte « token expiré ». Elle a besoin du connecteur Google Calendar
+attaché à la tâche (https://claude.ai/code/routines/trig_01MBegNbGdF4o7DQAZjepseV).
 
 ### Avant que le bot soit bloqué
 
